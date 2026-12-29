@@ -24,6 +24,10 @@ OPERATIONS = {
         "Squash, publish, and merge a local working branch",
         ROOT_DIR / "tools" / "maintenance" / "publish_local_branch.py",
     ),
+    "pack": (
+        "Pack staged changes into an offline update.sh",
+        ROOT_DIR / "tools" / "maintenance" / "pack_staged.py",
+    ),
     "squash": (
         "Squash branch snapshot",
         ROOT_DIR / "tools" / "maintenance" / "squash_branch.py",
@@ -49,21 +53,38 @@ def run_operation(name: str, arguments: list[str]) -> int:
 
 
 def run_menu() -> int:
-    rows: list[tuple[str, str] | MenuSeparator | MenuInfo] = [
-        MenuInfo("Guarded local Git operations. Only publish-local pushes, after confirmation."),
-        MenuSeparator(),
-        *((label, name) for name, (label, _script) in OPERATIONS.items()),
-    ]
-    selected = select_one(
-        "GIT TOOLS",
-        rows,
-        description="Select an operation. Destructive actions require confirmation.",
-        back_label="Exit",
-    )
-    if selected is None:
-        print("Cancelled. No changes were made.")
-        return 0
-    return run_operation(selected, [])
+    from tools.maintenance import pack_staged
+    from tools.maintenance.pack_runtime import PackError, project_info, repo_root
+
+    while True:
+        try:
+            info = project_info()
+            root = repo_root()
+        except PackError:
+            info = ("Вне Git-репозитория",)
+            root = Path.cwd()
+        rows = [
+            *(MenuInfo(line) for line in info),
+            MenuSeparator(),
+            ("Упаковать изменения Staged", "pack"),
+            ("Открыть меню обновления", "update"),
+            MenuSeparator(),
+            *((label, name) for name, (label, _) in OPERATIONS.items() if name != "pack"),
+        ]
+        selected = select_one("GIT TOOLS", rows, back_label="Выход")
+        if selected is None:
+            return 0
+        if selected == "update":
+            default = root / ".git-tools/update.sh"
+            path = input(f"Путь к доверенному скрипту [{default}] > ").strip()
+            script = Path(path or default).expanduser().absolute()
+            return subprocess.run(["bash", str(script)], cwd=root).returncode
+        if selected == "pack":
+            result = pack_staged.main(["--interactive"])
+            if result is None:
+                continue
+            return result
+        return run_operation(selected, [])
 
 
 def usage() -> str:
@@ -72,8 +93,8 @@ def usage() -> str:
     )
     return (
         "Usage:\n"
-        "  python3 tools/maintenance/git_tools.py                 # interactive menu\n"
-        "  python3 tools/maintenance/git_tools.py <command> [operation arguments]\n\n"
+        "  git-tools                 # interactive menu\n"
+        "  git-tools <command> [operation arguments]\n\n"
         f"Commands:\n{commands}\n\n"
         "Use '<command> --help' for operation-specific flags."
     )
@@ -82,7 +103,10 @@ def usage() -> str:
 def main() -> int:
     arguments = sys.argv[1:]
     if not arguments:
-        return run_menu()
+        try:
+            return run_menu()
+        except (KeyboardInterrupt, EOFError):
+            return 130
     if arguments[0] in {"-h", "--help"}:
         print(usage())
         return 0
